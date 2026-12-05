@@ -43,18 +43,33 @@ function UserBadge({ badge }: { badge: LeaderboardUser["badge"] }) {
 function AvatarCircle({
   username,
   gradient,
+  avatarUrl,
   size = "md",
 }: {
   username: string;
   gradient: string;
+  avatarUrl?: string;
   size?: "lg" | "md" | "sm";
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
   const dims =
     size === "lg"
       ? "h-16 w-16 text-2xl sm:h-20 sm:w-20 sm:text-3xl"
       : size === "md"
       ? "h-11 w-11 text-base"
       : "h-8 w-8 text-xs";
+
+  if (avatarUrl && !imgFailed) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={`${username} avatar`}
+        loading="lazy"
+        onError={() => setImgFailed(true)}
+        className={`shrink-0 rounded-2xl object-cover shadow-lg ring-2 ring-white/20 ${dims}`}
+      />
+    );
+  }
 
   return (
     <div
@@ -73,12 +88,14 @@ export function LeaderboardTiers({
   const [editingDecree, setEditingDecree] = useState(false);
   const [decreeDraft, setDecreeDraft] = useState("");
   const [decreeError, setDecreeError] = useState<string | null>(null);
+  const [contendersLimit, setContendersLimit] = useState(10);
 
   const crownUser = users[0];
   const platinumUsers = users.slice(1, 3);
   const emeraldUsers = users.slice(3, 6);
   const bronzeUsers = users.slice(6, 11);
   const contenderUsers = users.slice(11);
+  const visibleContenders = contenderUsers.slice(0, contendersLimit);
 
   async function saveDecree() {
     setDecreeError(null);
@@ -421,7 +438,7 @@ export function LeaderboardTiers({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {contenderUsers.map((user, idx) => {
+                  {visibleContenders.map((user, idx) => {
                     const rank = idx + 12;
                     const isMe = user.id === currentUserId;
                     return (
@@ -461,6 +478,17 @@ export function LeaderboardTiers({
                 </tbody>
               </table>
             </div>
+            {contendersLimit < contenderUsers.length && (
+              <div className="border-t border-white/10 bg-slate-950/40 p-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setContendersLimit((n) => n + 15)}
+                  className="rounded-xl border border-white/15 bg-white/5 px-4 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/10"
+                >
+                  Show More Contenders ({contenderUsers.length - contendersLimit} remaining)
+                </button>
+              </div>
+            )}
           </div>
         </section>
       )}

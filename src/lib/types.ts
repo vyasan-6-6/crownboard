@@ -17,6 +17,7 @@ export interface LeaderboardUser {
   royalDecree: string;
   badge: BadgeType;
   avatarColor: string;
+  avatarUrl?: string;
   isGuest?: boolean;
   updatedAt: number;
 }

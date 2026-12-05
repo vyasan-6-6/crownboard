@@ -1,13 +1,22 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Diamond, Sparkles, Tag, X, Zap } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  Diamond,
+  Sparkles,
+  Tag,
+  X,
+  Zap,
+} from "lucide-react";
 import {
   CURRENCIES,
   formatCurrencyAmount,
   getPackPrice,
   type CreditPack,
 } from "@/lib/config";
+import { mapErrorToUserMessage } from "@/lib/errors";
 import type { CheckoutPayload, CurrencyCode, PricingMode } from "@/lib/types";
 
 interface CreditModalProps {
@@ -32,6 +41,11 @@ export function CreditModal({
     CURRENCIES[currency].packs[2]?.id ?? CURRENCIES[currency].packs[0].id
   );
   const [processing, setProcessing] = useState(false);
+  const [orderRef, setOrderRef] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<{
+    message: string;
+    refId?: string;
+  } | null>(null);
 
   if (!isOpen) return null;
 
@@ -49,18 +63,88 @@ export function CreditModal({
       onRequireAuth();
       return;
     }
+
     setProcessing(true);
+    setStatusError(null);
+    setOrderRef(null);
+
     try {
+      // 1. Create pending order strictly server-side (server computes price & credits)
+      const orderRes = await fetch("/api/payments/create-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId,
+          packId: selectedPack.id,
+          currency,
+          mode,
+        }),
+      });
+
+      const orderData = (await orderRes.json()) as {
+        orderId?: string;
+        referenceId?: string;
+        amount?: number;
+        credits?: number;
+        error?: string;
+      };
+
+      if (!orderRes.ok || !orderData.orderId) {
+        const mapped = mapErrorToUserMessage(orderData.error ?? "Order failed");
+        setStatusError({ message: mapped.message, refId: mapped.refId });
+        return;
+      }
+
+      setOrderRef(orderData.referenceId ?? orderData.orderId);
+
+      // 2. Confirm sandbox order via idempotent server endpoint
+      const confirmRes = await fetch("/api/payments/simulate-confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orderId: orderData.orderId,
+          outcome: "paid",
+        }),
+      });
+
+      const confirmData = (await confirmRes.json()) as {
+        status?: string;
+        credits?: number;
+        error?: string;
+      };
+
+      if (!confirmRes.ok) {
+        const mapped = mapErrorToUserMessage(
+          confirmData.error ?? "Payment confirmation failed"
+        );
+        setStatusError({ message: mapped.message, refId: mapped.refId });
+        return;
+      }
+
+      if (confirmData.status === "duplicate") {
+        setStatusError({
+          message: "This order was already processed. No duplicate charge occurred.",
+          refId: orderData.referenceId,
+        });
+        return;
+      }
+
       await onCheckout({
         userId,
         packId: selectedPack.id,
-        credits: selectedPack.credits,
+        credits: confirmData.credits ?? orderData.credits ?? selectedPack.credits,
         mode,
         currency,
-        amountPaid: finalPrice,
+        amountPaid: orderData.amount ?? finalPrice,
         provider: "test-instant",
       });
       onClose();
+    } catch (err) {
+      const mapped = mapErrorToUserMessage(
+        err,
+        "Checkout could not be completed. Please try again."
+      );
+      setStatusError({ message: mapped.message, refId: mapped.refId });
     } finally {
       setProcessing(false);
     }
@@ -81,13 +165,13 @@ export function CreditModal({
         <div className="mb-5">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
             <Sparkles className="h-3 w-3" />
-            Prototype Checkout
+            Sandbox Checkout (Razorpay-Ready)
           </span>
           <h2 className="mt-2 font-[family-name:var(--font-display)] text-2xl font-extrabold text-white">
             Add Credits &amp; Climb
           </h2>
           <p className="text-sm text-slate-400">
-            Choose your vibe. Same leaderboard credits, very different bragging rights.
+            Choose your vibe. Server-verified pricing, zero client-side tampering.
           </p>
         </div>
 
@@ -180,6 +264,20 @@ export function CreditModal({
           })}
         </div>
 
+        {statusError && (
+          <div className="mb-4 flex items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-950/60 p-3 text-xs text-rose-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <div>
+              <p className="font-semibold">{statusError.message}</p>
+              {(statusError.refId || orderRef) && (
+                <p className="mt-0.5 font-mono text-[10px] text-rose-300/80">
+                  Order/Support Ref: {orderRef ?? statusError.refId}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Instant Test Top-Up CTA */}
         <button
           type="button"
@@ -190,7 +288,7 @@ export function CreditModal({
           <Zap className="h-4 w-4 fill-slate-950" />
           {userId
             ? processing
-              ? "Processing Instant Top-Up..."
+              ? "Verifying Order..."
               : `Instant Test Top-Up • +${selectedPack.credits} Credits (${formatCurrencyAmount(
                   currencyCfg,
                   finalPrice
