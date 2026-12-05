@@ -13,7 +13,41 @@ export const AVATAR_GRADIENTS = [
 
 const now = Date.now();
 
+export const SYSTEM_RIVALS: LeaderboardUser[] = [
+  {
+    id: "sys-rival-1",
+    username: "AaravApex",
+    country: "IN",
+    credits: 142,
+    royalDecree: "Climbing a little higher every single day.",
+    badge: "Full Price Flex",
+    avatarColor: AVATAR_GRADIENTS[0],
+    updatedAt: now - 1000 * 60 * 3,
+  },
+  {
+    id: "sys-rival-2",
+    username: "ZaraDubai",
+    country: "AE",
+    credits: 138,
+    royalDecree: "Daily battle for the #1 Crown.",
+    badge: "Full Price Flex",
+    avatarColor: AVATAR_GRADIENTS[1],
+    updatedAt: now - 1000 * 60 * 7,
+  },
+  {
+    id: "sys-rival-3",
+    username: "LiamVegas",
+    country: "US",
+    credits: 131,
+    royalDecree: "Never sleeping on the Top 3.",
+    badge: "Budget Climber",
+    avatarColor: AVATAR_GRADIENTS[2],
+    updatedAt: now - 1000 * 60 * 12,
+  },
+];
+
 export const SEED_USERS: LeaderboardUser[] = [
+  ...SYSTEM_RIVALS,
   {
     id: "seed-1",
     username: "KingAarav",

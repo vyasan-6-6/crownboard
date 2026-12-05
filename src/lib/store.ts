@@ -24,6 +24,7 @@ const STORAGE_USERS_KEY = "crownboard_users_v1";
 const STORAGE_ACTIVITIES_KEY = "crownboard_activities_v1";
 const STORAGE_CURRENT_USER_KEY = "crownboard_current_user_id_v1";
 const STORAGE_PASSWORDS_KEY = "crownboard_demo_passwords_v1";
+const STORAGE_LAST_RIVAL_DAY_KEY = "crownboard_last_rival_day_v1";
 
 function sortLeaderboard(list: LeaderboardUser[]): LeaderboardUser[] {
   return [...list].sort((a, b) => {
@@ -34,13 +35,78 @@ function sortLeaderboard(list: LeaderboardUser[]): LeaderboardUser[] {
 
 /**
  * Progressively retires dummy (seed-*) users as real players join and add credits,
- * keeping the board populated initially and overwritten by real users over time.
+ * keeping the 3 system rivals (sys-rival-*) and real users on the board.
  */
 function replaceSeedUsersWithReal(list: LeaderboardUser[]): LeaderboardUser[] {
-  const realUsers = list.filter((u) => !u.id.startsWith("seed-"));
+  const realAndSystemUsers = list.filter((u) => !u.id.startsWith("seed-"));
   const seedUsers = sortLeaderboard(list.filter((u) => u.id.startsWith("seed-")));
-  const seedsToKeep = Math.max(0, 20 - realUsers.length);
-  return [...realUsers, ...seedUsers.slice(0, seedsToKeep)];
+  const seedsToKeep = Math.max(0, 20 - realAndSystemUsers.length);
+  return [...realAndSystemUsers, ...seedUsers.slice(0, seedsToKeep)];
+}
+
+/**
+ * Advances the 3 system rivals (sys-rival-1..3) once per calendar day so they
+ * visibly compete and leapfrog each other over days without manual updates.
+ */
+function applyDailySystemRivalTick(
+  list: LeaderboardUser[],
+  currentActivities: ActivityEvent[]
+): { users: LeaderboardUser[]; activities: ActivityEvent[]; changed: boolean } {
+  if (typeof window === "undefined") {
+    return { users: list, activities: currentActivities, changed: false };
+  }
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const lastDay = window.localStorage.getItem(STORAGE_LAST_RIVAL_DAY_KEY);
+  if (lastDay === todayKey) {
+    return { users: list, activities: currentActivities, changed: false };
+  }
+
+  window.localStorage.setItem(STORAGE_LAST_RIVAL_DAY_KEY, todayKey);
+  if (!lastDay) {
+    return { users: list, activities: currentActivities, changed: false };
+  }
+
+  const dayHash = todayKey
+    .split("")
+    .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+
+  const newEvents: ActivityEvent[] = [];
+  const nextUsers = list.map((u) => {
+    if (!u.id.startsWith("sys-rival-")) return u;
+    const idx = Number(u.id.replace("sys-rival-", "")) || 1;
+    const boost = ((dayHash + idx * 3) % 7) + 2; // +2 to +8 daily credits
+    return {
+      ...u,
+      credits: u.credits + boost,
+      updatedAt: Date.now() - idx * 1000,
+    };
+  });
+
+  const sorted = sortLeaderboard(nextUsers);
+  for (const u of nextUsers) {
+    if (!u.id.startsWith("sys-rival-")) continue;
+    const oldUser = list.find((x) => x.id === u.id);
+    const added = oldUser ? u.credits - oldUser.credits : 0;
+    if (added > 0) {
+      const rank = sorted.findIndex((x) => x.id === u.id) + 1;
+      newEvents.push({
+        id: `act-sys-${todayKey}-${u.id}`,
+        username: u.username,
+        country: u.country,
+        creditsAdded: added,
+        newRank: rank,
+        tierLabel: getTierForRank(rank).shortLabel,
+        mode: u.badge === "Budget Climber" ? "poor" : "rich",
+        timestamp: Date.now(),
+      });
+    }
+  }
+
+  return {
+    users: nextUsers,
+    activities: [...newEvents, ...currentActivities].slice(0, 25),
+    changed: newEvents.length > 0,
+  };
 }
 
 function mapProfileRow(row: Record<string, unknown>): LeaderboardUser {
@@ -250,14 +316,27 @@ export function useCrownBoardStore() {
           if (savedUsers) {
             const parsed = JSON.parse(savedUsers) as LeaderboardUser[];
             if (Array.isArray(parsed) && parsed.length > 0) {
-              setRawUsers(parsed);
+              const savedActsParsed = savedActs
+                ? (JSON.parse(savedActs) as ActivityEvent[])
+                : SEED_ACTIVITIES;
+              const ticked = applyDailySystemRivalTick(parsed, savedActsParsed);
+              setRawUsers(ticked.users);
+              setActivities(ticked.activities);
+              if (ticked.changed) {
+                window.localStorage.setItem(
+                  STORAGE_USERS_KEY,
+                  JSON.stringify(ticked.users)
+                );
+                window.localStorage.setItem(
+                  STORAGE_ACTIVITIES_KEY,
+                  JSON.stringify(ticked.activities)
+                );
+              }
             }
-          }
-          if (savedActs) {
-            const parsedActs = JSON.parse(savedActs) as ActivityEvent[];
-            if (Array.isArray(parsedActs)) {
-              setActivities(parsedActs);
-            }
+          } else {
+            const ticked = applyDailySystemRivalTick(SEED_USERS, SEED_ACTIVITIES);
+            setRawUsers(ticked.users);
+            setActivities(ticked.activities);
           }
           if (savedUserId) {
             setCurrentUserId(savedUserId);
