@@ -29,6 +29,7 @@ export default function HomePage() {
     usingSupabase,
     registerUser,
     loginUser,
+    loginWithGoogle,
     guestQuickLogin,
     logout,
     processCreditTopUp,
@@ -204,6 +205,7 @@ export default function HomePage() {
         onClose={() => setAuthOpen(false)}
         onRegister={registerUser}
         onLogin={loginUser}
+        onGoogleLogin={loginWithGoogle}
         onGuestLogin={handleGuestLogin}
       />
 

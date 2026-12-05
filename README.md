@@ -39,7 +39,9 @@ Open [http://localhost:3000](http://localhost:3000).
 
 Edit `APP_CONFIG.name` in `src/lib/config.ts` to change the app name everywhere at once.
 
-## Optional Supabase Setup
+## Supabase Setup (Shared Real-Time Leaderboard)
 
-1. Create a Supabase project and run `supabase-schema.sql` in the SQL Editor.
-2. Copy `.env.example` to `.env.local` and add `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
+1. Create a Supabase project and run `supabase-schema.sql` in the SQL Editor (creates `profiles` and `activity_events` with **Realtime** enabled).
+2. In **Authentication → Providers**, enable **Email** and **Google** (optional for Google Login).
+3. Copy `.env.example` to `.env.local` and add `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
+4. Every new account receives **+3 free welcome credits** and updates shift the Top 11 live across all connected clients.

@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
 import { getTierForRank } from "./config";
 import { checkProfanity } from "./profanity";
 import { AVATAR_GRADIENTS, SEED_ACTIVITIES, SEED_USERS } from "./seed";
 import { getSupabaseClient, isSupabaseConfigured } from "./supabase";
 import type {
   ActivityEvent,
+  BadgeType,
   CheckoutPayload,
   CountryCode,
   LeaderboardUser,
@@ -22,6 +24,34 @@ function sortLeaderboard(list: LeaderboardUser[]): LeaderboardUser[] {
     if (b.credits !== a.credits) return b.credits - a.credits;
     return b.updatedAt - a.updatedAt;
   });
+}
+
+function mapProfileRow(row: Record<string, unknown>): LeaderboardUser {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    email: row.email ? String(row.email) : undefined,
+    country: (row.country as CountryCode) ?? "US",
+    credits: Number(row.credits ?? 0),
+    royalDecree: String(row.royal_decree ?? ""),
+    badge: (row.badge as BadgeType) ?? null,
+    avatarColor: String(row.avatar_color ?? AVATAR_GRADIENTS[0]),
+    isGuest: Boolean(row.is_guest),
+    updatedAt: Number(row.updated_at ?? Date.now()),
+  };
+}
+
+function mapActivityRow(row: Record<string, unknown>): ActivityEvent {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    country: (row.country as CountryCode) ?? "US",
+    creditsAdded: Number(row.credits_added ?? 0),
+    newRank: Number(row.new_rank ?? 1),
+    tierLabel: String(row.tier_label ?? "Contender"),
+    mode: row.mode === "poor" ? "poor" : "rich",
+    timestamp: Number(row.timestamp ?? Date.now()),
+  };
 }
 
 export interface TopUpResult {
@@ -43,91 +73,6 @@ export function useCrownBoardStore() {
     () => users.find((u) => u.id === currentUserId) ?? null,
     [users, currentUserId]
   );
-
-  // Initial load from Supabase (if configured) or localStorage
-  useEffect(() => {
-    let cancelled = false;
-
-    async function hydrate() {
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        try {
-          const [{ data: dbUsers }, { data: dbActivities }] = await Promise.all([
-            supabase.from("leaderboard_users").select("*"),
-            supabase
-              .from("activity_events")
-              .select("*")
-              .order("timestamp", { ascending: false })
-              .limit(25),
-          ]);
-
-          if (!cancelled && dbUsers && dbUsers.length > 0) {
-            const mapped: LeaderboardUser[] = dbUsers.map((row) => ({
-              id: row.id,
-              username: row.username,
-              email: row.email ?? undefined,
-              country: row.country as CountryCode,
-              credits: row.credits,
-              royalDecree: row.royal_decree ?? "",
-              badge: row.badge ?? null,
-              avatarColor: row.avatar_color ?? AVATAR_GRADIENTS[0],
-              isGuest: Boolean(row.is_guest),
-              updatedAt: Number(row.updated_at ?? Date.now()),
-            }));
-            setRawUsers(mapped);
-          }
-
-          if (!cancelled && dbActivities && dbActivities.length > 0) {
-            const mappedActs: ActivityEvent[] = dbActivities.map((row) => ({
-              id: row.id,
-              username: row.username,
-              country: row.country as CountryCode,
-              creditsAdded: row.credits_added,
-              newRank: row.new_rank,
-              tierLabel: row.tier_label,
-              mode: row.mode,
-              timestamp: Number(row.timestamp ?? Date.now()),
-            }));
-            setActivities(mappedActs);
-          }
-        } catch {
-          // Fallback to localStorage below
-        }
-      }
-
-      if (typeof window !== "undefined" && !cancelled) {
-        try {
-          const savedUsers = window.localStorage.getItem(STORAGE_USERS_KEY);
-          const savedActs = window.localStorage.getItem(STORAGE_ACTIVITIES_KEY);
-          const savedUserId = window.localStorage.getItem(STORAGE_CURRENT_USER_KEY);
-
-          if (!supabase && savedUsers) {
-            const parsed = JSON.parse(savedUsers) as LeaderboardUser[];
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setRawUsers(parsed);
-            }
-          }
-          if (!supabase && savedActs) {
-            const parsedActs = JSON.parse(savedActs) as ActivityEvent[];
-            if (Array.isArray(parsedActs)) {
-              setActivities(parsedActs);
-            }
-          }
-          if (savedUserId) {
-            setCurrentUserId(savedUserId);
-          }
-        } catch {
-          // Ignore malformed localStorage
-        }
-        setIsLoaded(true);
-      }
-    }
-
-    hydrate();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const persistUsers = useCallback((nextUsers: LeaderboardUser[]) => {
     setRawUsers(nextUsers);
@@ -154,6 +99,227 @@ export function useCrownBoardStore() {
       }
     }
   }, []);
+
+  // Ensure an authenticated Supabase user has a profile row with 3 welcome credits
+  const ensureAuthProfile = useCallback(async (authUser: SupabaseAuthUser) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const { data: existing } = await supabase
+      .from("profiles")
+      .select("*")
+      .eq("id", authUser.id)
+      .maybeSingle();
+
+    if (existing) {
+      setCurrentUserId(authUser.id);
+      return;
+    }
+
+    const meta = authUser.user_metadata ?? {};
+    const baseName = String(
+      meta.username ||
+        meta.full_name ||
+        meta.name ||
+        authUser.email?.split("@")[0] ||
+        "RoyalPlayer"
+    )
+      .replace(/[^a-zA-Z0-9_ ]/g, "")
+      .trim()
+      .slice(0, 16);
+
+    const uniqueName = `${baseName || "Player"}${Math.floor(10 + Math.random() * 89)}`;
+    const newProfile = {
+      id: authUser.id,
+      username: uniqueName,
+      email: authUser.email ?? null,
+      country: (meta.country as CountryCode) ?? "US",
+      credits: 3, // 3 free welcome credits
+      royal_decree: String(meta.royal_decree ?? "Claimed my 3 welcome credits!"),
+      badge: null,
+      avatar_color:
+        AVATAR_GRADIENTS[Math.floor(Math.random() * AVATAR_GRADIENTS.length)],
+      is_guest: false,
+      updated_at: Date.now(),
+    };
+
+    const { data: inserted } = await supabase
+      .from("profiles")
+      .insert(newProfile)
+      .select("*")
+      .maybeSingle();
+
+    if (inserted) {
+      const mapped = mapProfileRow(inserted as Record<string, unknown>);
+      setRawUsers((prev) =>
+        prev.some((u) => u.id === mapped.id) ? prev : [...prev, mapped]
+      );
+      setCurrentUserId(mapped.id);
+    }
+  }, []);
+
+  // Initial load + Supabase Realtime subscription
+  useEffect(() => {
+    let cancelled = false;
+    const supabase = getSupabaseClient();
+
+    async function hydrate() {
+      if (supabase) {
+        try {
+          const [{ data: dbProfiles }, { data: dbActivities }, { data: sessionData }] =
+            await Promise.all([
+              supabase.from("profiles").select("*"),
+              supabase
+                .from("activity_events")
+                .select("*")
+                .order("timestamp", { ascending: false })
+                .limit(25),
+              supabase.auth.getSession(),
+            ]);
+
+          if (!cancelled && dbProfiles) {
+            if (dbProfiles.length > 0) {
+              setRawUsers(
+                dbProfiles.map((r) => mapProfileRow(r as Record<string, unknown>))
+              );
+            } else {
+              // Auto-seed the shared Supabase board on first run
+              const seedRows = SEED_USERS.map((u) => ({
+                id: u.id,
+                username: u.username,
+                email: u.email ?? null,
+                country: u.country,
+                credits: u.credits,
+                royal_decree: u.royalDecree,
+                badge: u.badge,
+                avatar_color: u.avatarColor,
+                is_guest: Boolean(u.isGuest),
+                updated_at: u.updatedAt,
+              }));
+              await supabase.from("profiles").upsert(seedRows);
+              setRawUsers(SEED_USERS);
+            }
+          }
+
+          if (!cancelled && dbActivities) {
+            if (dbActivities.length > 0) {
+              setActivities(
+                dbActivities.map((r) => mapActivityRow(r as Record<string, unknown>))
+              );
+            } else {
+              const seedActRows = SEED_ACTIVITIES.map((a) => ({
+                id: a.id,
+                username: a.username,
+                country: a.country,
+                credits_added: a.creditsAdded,
+                new_rank: a.newRank,
+                tier_label: a.tierLabel,
+                mode: a.mode,
+                timestamp: a.timestamp,
+              }));
+              await supabase.from("activity_events").upsert(seedActRows);
+              setActivities(SEED_ACTIVITIES);
+            }
+          }
+
+          if (!cancelled && sessionData?.session?.user) {
+            await ensureAuthProfile(sessionData.session.user);
+          } else if (!cancelled && typeof window !== "undefined") {
+            const savedGuestId = window.localStorage.getItem(STORAGE_CURRENT_USER_KEY);
+            if (savedGuestId?.startsWith("guest-")) {
+              setCurrentUserId(savedGuestId);
+            }
+          }
+        } catch {
+          // Fallback to localStorage below if Supabase query fails
+        }
+      }
+
+      if (typeof window !== "undefined" && !cancelled && !supabase) {
+        try {
+          const savedUsers = window.localStorage.getItem(STORAGE_USERS_KEY);
+          const savedActs = window.localStorage.getItem(STORAGE_ACTIVITIES_KEY);
+          const savedUserId = window.localStorage.getItem(STORAGE_CURRENT_USER_KEY);
+
+          if (savedUsers) {
+            const parsed = JSON.parse(savedUsers) as LeaderboardUser[];
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              setRawUsers(parsed);
+            }
+          }
+          if (savedActs) {
+            const parsedActs = JSON.parse(savedActs) as ActivityEvent[];
+            if (Array.isArray(parsedActs)) {
+              setActivities(parsedActs);
+            }
+          }
+          if (savedUserId) {
+            setCurrentUserId(savedUserId);
+          }
+        } catch {
+          // Ignore malformed localStorage
+        }
+      }
+
+      if (!cancelled) {
+        setIsLoaded(true);
+      }
+    }
+
+    hydrate();
+
+    if (!supabase) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        void ensureAuthProfile(session.user);
+      }
+    });
+
+    // Live Realtime channel for profiles & activity_events
+    const channel = supabase
+      .channel("crownboard-live")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "profiles" },
+        (payload) => {
+          if (payload.eventType === "DELETE") {
+            const oldId = String((payload.old as Record<string, unknown>).id ?? "");
+            setRawUsers((prev) => prev.filter((u) => u.id !== oldId));
+            return;
+          }
+          const updated = mapProfileRow(payload.new as Record<string, unknown>);
+          setRawUsers((prev) => {
+            const exists = prev.some((u) => u.id === updated.id);
+            return exists
+              ? prev.map((u) => (u.id === updated.id ? updated : u))
+              : [...prev, updated];
+          });
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "activity_events" },
+        (payload) => {
+          const act = mapActivityRow(payload.new as Record<string, unknown>);
+          setActivities((prev) => {
+            if (prev.some((a) => a.id === act.id)) return prev;
+            return [act, ...prev].slice(0, 25);
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      authSub.subscription.unsubscribe();
+      void supabase.removeChannel(channel);
+    };
+  }, [ensureAuthProfile]);
 
   const registerUser = useCallback(
     async (params: {
@@ -197,12 +363,66 @@ export function useCrownBoardStore() {
         };
       }
 
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { data, error } = await supabase.auth.signUp({
+          email: params.email.trim().toLowerCase(),
+          password: params.password,
+          options: {
+            data: {
+              username: cleanName,
+              country: params.country,
+              royal_decree: decree,
+            },
+          },
+        });
+        if (error || !data.user) {
+          return {
+            ok: false,
+            error: error?.message ?? "Failed to create Supabase account.",
+          };
+        }
+
+        const newUser: LeaderboardUser = {
+          id: data.user.id,
+          username: cleanName,
+          email: params.email.trim().toLowerCase(),
+          country: params.country,
+          credits: 3, // 3 free welcome credits
+          royalDecree: decree,
+          badge: null,
+          avatarColor:
+            AVATAR_GRADIENTS[Math.floor(Math.random() * AVATAR_GRADIENTS.length)],
+          isGuest: false,
+          updatedAt: Date.now(),
+        };
+
+        await supabase.from("profiles").upsert({
+          id: newUser.id,
+          username: newUser.username,
+          email: newUser.email,
+          country: newUser.country,
+          credits: newUser.credits,
+          royal_decree: newUser.royalDecree,
+          badge: newUser.badge,
+          avatar_color: newUser.avatarColor,
+          is_guest: false,
+          updated_at: newUser.updatedAt,
+        });
+
+        setRawUsers((prev) =>
+          prev.some((u) => u.id === newUser.id) ? prev : [...prev, newUser]
+        );
+        persistCurrentUserId(newUser.id);
+        return { ok: true, user: newUser };
+      }
+
       const newUser: LeaderboardUser = {
         id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         username: cleanName,
         email: params.email.trim().toLowerCase(),
         country: params.country,
-        credits: 2, // Welcome bonus
+        credits: 3, // 3 free welcome credits
         royalDecree: decree,
         badge: null,
         avatarColor:
@@ -218,22 +438,6 @@ export function useCrownBoardStore() {
         window.localStorage.setItem(STORAGE_PASSWORDS_KEY, JSON.stringify(pwMap));
       }
 
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        await supabase.from("leaderboard_users").insert({
-          id: newUser.id,
-          username: newUser.username,
-          email: newUser.email,
-          country: newUser.country,
-          credits: newUser.credits,
-          royal_decree: newUser.royalDecree,
-          badge: newUser.badge,
-          avatar_color: newUser.avatarColor,
-          is_guest: false,
-          updated_at: newUser.updatedAt,
-        });
-      }
-
       persistUsers([...rawUsers, newUser]);
       persistCurrentUserId(newUser.id);
       return { ok: true, user: newUser };
@@ -247,6 +451,37 @@ export function useCrownBoardStore() {
       password: string;
     }): Promise<{ ok: true; user: LeaderboardUser } | { ok: false; error: string }> => {
       const normalizedEmail = params.email.trim().toLowerCase();
+      const supabase = getSupabaseClient();
+
+      if (supabase) {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password: params.password,
+        });
+        if (error || !data.user) {
+          return {
+            ok: false,
+            error: error?.message ?? "Invalid email or password.",
+          };
+        }
+        await ensureAuthProfile(data.user);
+        const matched = rawUsers.find((u) => u.id === data.user?.id);
+        return {
+          ok: true,
+          user: matched ?? {
+            id: data.user.id,
+            username: normalizedEmail.split("@")[0],
+            email: normalizedEmail,
+            country: "US",
+            credits: 3,
+            royalDecree: "",
+            badge: null,
+            avatarColor: AVATAR_GRADIENTS[0],
+            updatedAt: Date.now(),
+          },
+        };
+      }
+
       const found = rawUsers.find(
         (u) => u.email?.toLowerCase() === normalizedEmail
       );
@@ -268,7 +503,32 @@ export function useCrownBoardStore() {
       persistCurrentUserId(found.id);
       return { ok: true, user: found };
     },
-    [rawUsers, persistCurrentUserId]
+    [rawUsers, persistCurrentUserId, ensureAuthProfile]
+  );
+
+  const loginWithGoogle = useCallback(
+    async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        return {
+          ok: false,
+          error:
+            "Google Login requires Supabase keys in .env.local. Use Guest Quick-Login or Email in local demo mode!",
+        };
+      }
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo:
+            typeof window !== "undefined" ? window.location.origin : undefined,
+        },
+      });
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+      return { ok: true };
+    },
+    []
   );
 
   const guestQuickLogin = useCallback(
@@ -278,7 +538,7 @@ export function useCrownBoardStore() {
         id: `guest-${Date.now()}-${suffix}`,
         username: `GuestRoyalty${suffix}`,
         country,
-        credits: 3,
+        credits: 3, // 3 free welcome credits
         royalDecree: "Just testing the waters before taking the Crown.",
         badge: null,
         avatarColor:
@@ -289,7 +549,7 @@ export function useCrownBoardStore() {
 
       const supabase = getSupabaseClient();
       if (supabase) {
-        await supabase.from("leaderboard_users").insert({
+        await supabase.from("profiles").insert({
           id: guestUser.id,
           username: guestUser.username,
           country: guestUser.country,
@@ -309,7 +569,11 @@ export function useCrownBoardStore() {
     [rawUsers, persistUsers, persistCurrentUserId]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
     persistCurrentUserId(null);
   }, [persistCurrentUserId]);
 
@@ -355,7 +619,7 @@ export function useCrownBoardStore() {
       if (supabase) {
         await Promise.all([
           supabase
-            .from("leaderboard_users")
+            .from("profiles")
             .update({
               credits: updatedUser.credits,
               badge: updatedUser.badge,
@@ -415,7 +679,7 @@ export function useCrownBoardStore() {
       const supabase = getSupabaseClient();
       if (supabase) {
         await supabase
-          .from("leaderboard_users")
+          .from("profiles")
           .update({ royal_decree: trimmed })
           .eq("id", currentUser.id);
       }
@@ -440,6 +704,7 @@ export function useCrownBoardStore() {
     usingSupabase: isSupabaseConfigured,
     registerUser,
     loginUser,
+    loginWithGoogle,
     guestQuickLogin,
     logout,
     processCreditTopUp,
