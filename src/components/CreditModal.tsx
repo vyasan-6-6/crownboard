@@ -1,0 +1,210 @@
+"use client";
+
+import { useState } from "react";
+import { Check, Diamond, Sparkles, Tag, X, Zap } from "lucide-react";
+import {
+  CURRENCIES,
+  formatCurrencyAmount,
+  getPackPrice,
+  type CreditPack,
+} from "@/lib/config";
+import type { CheckoutPayload, CurrencyCode, PricingMode } from "@/lib/types";
+
+interface CreditModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  currency: CurrencyCode;
+  userId: string | null;
+  onRequireAuth: () => void;
+  onCheckout: (payload: CheckoutPayload) => Promise<void>;
+}
+
+export function CreditModal({
+  isOpen,
+  onClose,
+  currency,
+  userId,
+  onRequireAuth,
+  onCheckout,
+}: CreditModalProps) {
+  const [mode, setMode] = useState<PricingMode>("rich");
+  const [selectedPackId, setSelectedPackId] = useState<string>(
+    CURRENCIES[currency].packs[2]?.id ?? CURRENCIES[currency].packs[0].id
+  );
+  const [processing, setProcessing] = useState(false);
+
+  if (!isOpen) return null;
+
+  const currencyCfg = CURRENCIES[currency];
+  const selectedPack: CreditPack =
+    currencyCfg.packs.find((p) => p.id === selectedPackId) ??
+    currencyCfg.packs[2] ??
+    currencyCfg.packs[0];
+
+  const finalPrice = getPackPrice(currencyCfg, selectedPack, mode);
+
+  async function handleTestTopUp() {
+    if (!userId) {
+      onClose();
+      onRequireAuth();
+      return;
+    }
+    setProcessing(true);
+    try {
+      await onCheckout({
+        userId,
+        packId: selectedPack.id,
+        credits: selectedPack.credits,
+        mode,
+        currency,
+        amountPaid: finalPrice,
+        provider: "test-instant",
+      });
+      onClose();
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="relative w-full max-w-xl overflow-hidden rounded-3xl border border-white/15 bg-[#0F1525] p-6 shadow-2xl">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close modal"
+          className="absolute right-4 top-4 rounded-xl p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+        >
+          <X className="h-5 w-5" />
+        </button>
+
+        <div className="mb-5">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
+            <Sparkles className="h-3 w-3" />
+            Prototype Checkout
+          </span>
+          <h2 className="mt-2 font-[family-name:var(--font-display)] text-2xl font-extrabold text-white">
+            Add Credits &amp; Climb
+          </h2>
+          <p className="text-sm text-slate-400">
+            Choose your vibe. Same leaderboard credits, very different bragging rights.
+          </p>
+        </div>
+
+        {/* Rich vs Poor Toggle */}
+        <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setMode("poor")}
+            className={`relative rounded-2xl border p-4 text-left transition ${
+              mode === "poor"
+                ? "border-emerald-400 bg-emerald-500/15 shadow-lg shadow-emerald-500/10"
+                : "border-white/10 bg-slate-900/70 hover:border-white/25"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-300">
+                <Tag className="h-4 w-4" />
+                Poor Mode
+              </span>
+              <span className="rounded-full bg-emerald-400/20 px-2 py-0.5 text-[10px] font-extrabold uppercase text-emerald-300">
+                50% Off
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Half price per credit +{" "}
+              <span className="font-semibold text-emerald-200">
+                &ldquo;Budget Climber&rdquo;
+              </span>{" "}
+              profile badge.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMode("rich")}
+            className={`relative rounded-2xl border p-4 text-left transition ${
+              mode === "rich"
+                ? "border-cyan-400 bg-cyan-500/15 shadow-lg shadow-cyan-500/15"
+                : "border-white/10 bg-slate-900/70 hover:border-white/25"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-sm font-bold text-cyan-200">
+                <Diamond className="h-4 w-4 fill-cyan-300 text-cyan-300" />
+                Rich Mode
+              </span>
+              <span className="rounded-full bg-cyan-400/20 px-2 py-0.5 text-[10px] font-extrabold uppercase text-cyan-200">
+                Full Price
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300">
+              Standard price + shiny{" "}
+              <span className="font-semibold text-cyan-200">
+                &ldquo;Full Price Flex&rdquo;
+              </span>{" "}
+              diamond badge.
+            </p>
+          </button>
+        </div>
+
+        {/* Credit Packs */}
+        <div className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          {currencyCfg.packs.map((pack) => {
+            const price = getPackPrice(currencyCfg, pack, mode);
+            const active = selectedPack.id === pack.id;
+            return (
+              <button
+                key={pack.id}
+                type="button"
+                onClick={() => setSelectedPackId(pack.id)}
+                className={`relative rounded-2xl border p-3.5 text-left transition ${
+                  active
+                    ? "border-amber-400 bg-amber-400/15 ring-1 ring-amber-400/50"
+                    : "border-white/10 bg-slate-900/60 hover:border-white/25"
+                }`}
+              >
+                {pack.popular && (
+                  <span className="absolute -top-2 right-2.5 rounded-full bg-amber-400 px-2 py-0.5 text-[9px] font-extrabold uppercase text-slate-950">
+                    Popular
+                  </span>
+                )}
+                <div className="font-[family-name:var(--font-display)] text-base font-extrabold text-white">
+                  +{pack.credits} {pack.credits === 1 ? "Credit" : "Credits"}
+                </div>
+                <div className="mt-1 text-sm font-bold text-amber-300">
+                  {formatCurrencyAmount(currencyCfg, price)}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Instant Test Top-Up CTA */}
+        <button
+          type="button"
+          disabled={processing}
+          onClick={handleTestTopUp}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-amber-500/25 transition hover:brightness-110 active:scale-[0.99] disabled:opacity-60"
+        >
+          <Zap className="h-4 w-4 fill-slate-950" />
+          {userId
+            ? processing
+              ? "Processing Instant Top-Up..."
+              : `Instant Test Top-Up • +${selectedPack.credits} Credits (${formatCurrencyAmount(
+                  currencyCfg,
+                  finalPrice
+                )})`
+            : "Sign In or Guest Login to Add Credits"}
+        </button>
+
+        <div className="mt-3 flex items-center justify-center gap-2 text-[11px] text-slate-500">
+          <Check className="h-3.5 w-3.5 text-emerald-400" />
+          <span>
+            Simulated checkout (no real charge). Entertainment credits have zero cash value.
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
