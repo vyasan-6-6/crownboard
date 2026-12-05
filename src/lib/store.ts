@@ -25,6 +25,8 @@ const STORAGE_ACTIVITIES_KEY = "crownboard_activities_v1";
 const STORAGE_CURRENT_USER_KEY = "crownboard_current_user_id_v1";
 const STORAGE_PASSWORDS_KEY = "crownboard_demo_passwords_v1";
 const STORAGE_LAST_RIVAL_DAY_KEY = "crownboard_last_rival_day_v1";
+const STORAGE_RIVAL_START_DAY_KEY = "crownboard_rival_start_day_v1";
+const RIVAL_CREDIT_STEPS = [1, 2, 3, 5, 10] as const;
 
 function sortLeaderboard(list: LeaderboardUser[]): LeaderboardUser[] {
   return [...list].sort((a, b) => {
@@ -45,8 +47,8 @@ function replaceSeedUsersWithReal(list: LeaderboardUser[]): LeaderboardUser[] {
 }
 
 /**
- * Advances the 3 system rivals (sys-rival-1..3) once per calendar day so they
- * visibly compete and leapfrog each other over days without manual updates.
+ * Keeps the 3 system rivals steady for the first 5 days (launch window, max ~48 credits),
+ * then after 5 days slowly increments them by 1, 2, 3, 5, or 10 credits per day.
  */
 function applyDailySystemRivalTick(
   list: LeaderboardUser[],
@@ -56,6 +58,19 @@ function applyDailySystemRivalTick(
     return { users: list, activities: currentActivities, changed: false };
   }
   const todayKey = new Date().toISOString().slice(0, 10);
+  const startDay =
+    window.localStorage.getItem(STORAGE_RIVAL_START_DAY_KEY) ?? todayKey;
+  if (!window.localStorage.getItem(STORAGE_RIVAL_START_DAY_KEY)) {
+    window.localStorage.setItem(STORAGE_RIVAL_START_DAY_KEY, startDay);
+  }
+
+  const daysElapsed = Math.floor(
+    (Date.parse(todayKey) - Date.parse(startDay)) / (1000 * 60 * 60 * 24)
+  );
+  if (daysElapsed < 5) {
+    return { users: list, activities: currentActivities, changed: false };
+  }
+
   const lastDay = window.localStorage.getItem(STORAGE_LAST_RIVAL_DAY_KEY);
   if (lastDay === todayKey) {
     return { users: list, activities: currentActivities, changed: false };
@@ -74,7 +89,8 @@ function applyDailySystemRivalTick(
   const nextUsers = list.map((u) => {
     if (!u.id.startsWith("sys-rival-")) return u;
     const idx = Number(u.id.replace("sys-rival-", "")) || 1;
-    const boost = ((dayHash + idx * 3) % 7) + 2; // +2 to +8 daily credits
+    const boost =
+      RIVAL_CREDIT_STEPS[(dayHash + idx) % RIVAL_CREDIT_STEPS.length];
     return {
       ...u,
       credits: u.credits + boost,
