@@ -11,6 +11,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  APP_CONFIG,
   CURRENCIES,
   formatCurrencyAmount,
   getPackPrice,
@@ -26,6 +27,34 @@ interface CreditModalProps {
   userId: string | null;
   onRequireAuth: () => void;
   onCheckout: (payload: CheckoutPayload) => Promise<void>;
+}
+
+interface RazorpayResponse {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => {
+      open: () => void;
+      on: (event: string, cb: () => void) => void;
+    };
+  }
+}
+
+function loadRazorpayScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (typeof window === "undefined") return resolve(false);
+    if (window.Razorpay) return resolve(true);
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
 }
 
 export function CreditModal({
@@ -57,7 +86,7 @@ export function CreditModal({
 
   const finalPrice = getPackPrice(currencyCfg, selectedPack, mode);
 
-  async function handleTestTopUp() {
+  async function handleCheckoutClick() {
     if (!userId) {
       onClose();
       onRequireAuth();
@@ -69,7 +98,6 @@ export function CreditModal({
     setOrderRef(null);
 
     try {
-      // 1. Create pending order strictly server-side (server computes price & credits)
       const orderRes = await fetch("/api/payments/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -86,18 +114,96 @@ export function CreditModal({
         referenceId?: string;
         amount?: number;
         credits?: number;
+        provider?: "sandbox" | "razorpay";
+        providerOrderId?: string | null;
+        razorpayKeyId?: string | null;
         error?: string;
       };
 
       if (!orderRes.ok || !orderData.orderId) {
         const mapped = mapErrorToUserMessage(orderData.error ?? "Order failed");
         setStatusError({ message: mapped.message, refId: mapped.refId });
+        setProcessing(false);
         return;
       }
 
       setOrderRef(orderData.referenceId ?? orderData.orderId);
 
-      // 2. Confirm sandbox order via idempotent server endpoint
+      // Live/Test Razorpay Checkout Modal when configured
+      if (
+        orderData.provider === "razorpay" &&
+        orderData.providerOrderId &&
+        orderData.razorpayKeyId
+      ) {
+        const loaded = await loadRazorpayScript();
+        if (!loaded || !window.Razorpay) {
+          setStatusError({
+            message: "Could not load Razorpay Checkout. Check your network and retry.",
+            refId: orderData.referenceId,
+          });
+          setProcessing(false);
+          return;
+        }
+
+        const rzp = new window.Razorpay({
+          key: orderData.razorpayKeyId,
+          amount: Math.round((orderData.amount ?? finalPrice) * 100),
+          currency,
+          name: APP_CONFIG.name,
+          description: `+${orderData.credits ?? selectedPack.credits} Leaderboard Credits`,
+          order_id: orderData.providerOrderId,
+          handler: async (resp: RazorpayResponse) => {
+            try {
+              const verifyRes = await fetch("/api/payments/verify-razorpay", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(resp),
+              });
+              if (!verifyRes.ok) {
+                setStatusError({
+                  message: "Payment verification failed. Contact support with your ref ID.",
+                  refId: orderData.referenceId,
+                });
+                return;
+              }
+              await onCheckout({
+                userId,
+                packId: selectedPack.id,
+                credits: orderData.credits ?? selectedPack.credits,
+                mode,
+                currency,
+                amountPaid: orderData.amount ?? finalPrice,
+                provider: "razorpay",
+              });
+              onClose();
+            } finally {
+              setProcessing(false);
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              setStatusError({
+                message: "Payment cancelled. No credits were charged.",
+                refId: orderData.referenceId,
+              });
+              setProcessing(false);
+            },
+          },
+        });
+
+        rzp.on("payment.failed", () => {
+          setStatusError({
+            message: "Payment failed. Please try another method or retry.",
+            refId: orderData.referenceId,
+          });
+          setProcessing(false);
+        });
+
+        rzp.open();
+        return;
+      }
+
+      // Simulated Sandbox Top-Up
       const confirmRes = await fetch("/api/payments/simulate-confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -118,6 +224,7 @@ export function CreditModal({
           confirmData.error ?? "Payment confirmation failed"
         );
         setStatusError({ message: mapped.message, refId: mapped.refId });
+        setProcessing(false);
         return;
       }
 
@@ -126,6 +233,7 @@ export function CreditModal({
           message: "This order was already processed. No duplicate charge occurred.",
           refId: orderData.referenceId,
         });
+        setProcessing(false);
         return;
       }
 
@@ -165,7 +273,7 @@ export function CreditModal({
         <div className="mb-5">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
             <Sparkles className="h-3 w-3" />
-            Sandbox Checkout (Razorpay-Ready)
+            Sandbox / Razorpay-Ready Checkout
           </span>
           <h2 className="mt-2 font-[family-name:var(--font-display)] text-2xl font-extrabold text-white">
             Add Credits &amp; Climb
@@ -278,18 +386,17 @@ export function CreditModal({
           </div>
         )}
 
-        {/* Instant Test Top-Up CTA */}
         <button
           type="button"
           disabled={processing}
-          onClick={handleTestTopUp}
+          onClick={handleCheckoutClick}
           className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-amber-500/25 transition hover:brightness-110 active:scale-[0.99] disabled:opacity-60"
         >
           <Zap className="h-4 w-4 fill-slate-950" />
           {userId
             ? processing
-              ? "Verifying Order..."
-              : `Instant Test Top-Up • +${selectedPack.credits} Credits (${formatCurrencyAmount(
+              ? "Processing Checkout..."
+              : `Top-Up • +${selectedPack.credits} Credits (${formatCurrencyAmount(
                   currencyCfg,
                   finalPrice
                 )})`
@@ -299,7 +406,7 @@ export function CreditModal({
         <div className="mt-3 flex items-center justify-center gap-2 text-[11px] text-slate-500">
           <Check className="h-3.5 w-3.5 text-emerald-400" />
           <span>
-            Simulated checkout (no real charge). Entertainment credits have zero cash value.
+            Entertainment credits have zero cash value and are non-refundable.
           </span>
         </div>
       </div>

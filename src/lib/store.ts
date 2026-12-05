@@ -37,7 +37,7 @@ function mapProfileRow(row: Record<string, unknown>): LeaderboardUser {
     id: String(row.id),
     username: String(row.username),
     email: row.email ? String(row.email) : undefined,
-    country: validateCountry(row.country),
+    country: validateCountry(row.country_code ?? row.country),
     credits: Number(row.credits ?? 0),
     royalDecree: String(row.royal_decree ?? ""),
     badge: (row.badge as BadgeType) ?? null,
@@ -51,7 +51,7 @@ function mapActivityRow(row: Record<string, unknown>): ActivityEvent {
   return {
     id: String(row.id),
     username: String(row.username),
-    country: validateCountry(row.country),
+    country: validateCountry(row.country_code ?? row.country),
     creditsAdded: Number(row.credits_added ?? 0),
     newRank: Number(row.new_rank ?? 1),
     tierLabel: String(row.tier_label ?? "Contender"),
@@ -159,7 +159,7 @@ export function useCrownBoardStore() {
         id: authUser.id,
         username: candidateName,
         email: authUser.email ?? null,
-        country: validateCountry(meta.country),
+        country_code: validateCountry(meta.country),
         credits: 3, // 3 free welcome credits
         royal_decree: decreeCheck.ok ? decreeCheck.value : "Ready to climb!",
         badge: null,

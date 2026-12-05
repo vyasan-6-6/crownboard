@@ -18,9 +18,15 @@ export interface ServerOrder {
   createdAt: number;
 }
 
-// In-memory fallback stores for local/sandbox runs without SUPABASE_SERVICE_ROLE_KEY
 const memoryOrders = new Map<string, ServerOrder>();
 const memoryProcessedEvents = new Set<string>();
+
+export function getPaymentMode(): "simulated" | "test" | "live" {
+  const raw = (process.env.PAYMENT_MODE ?? "simulated").trim().toLowerCase();
+  if (raw === "live") return "live";
+  if (raw === "test") return "test";
+  return "simulated";
+}
 
 export function computeServerOrderQuote(params: {
   currency: CurrencyCode;
@@ -58,10 +64,11 @@ export async function createServerOrder(params: {
   let provider: "sandbox" | "razorpay" = "sandbox";
   let providerOrderId: string | undefined;
 
+  const paymentMode = getPaymentMode();
   const rzpKey = process.env.RAZORPAY_KEY_ID?.trim();
   const rzpSecret = process.env.RAZORPAY_KEY_SECRET?.trim();
 
-  if (rzpKey && rzpSecret) {
+  if (paymentMode !== "simulated" && rzpKey && rzpSecret) {
     try {
       const auth = Buffer.from(`${rzpKey}:${rzpSecret}`).toString("base64");
       const res = await fetch("https://api.razorpay.com/v1/orders", {
@@ -71,7 +78,7 @@ export async function createServerOrder(params: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          amount: Math.round(quote.amount * 100), // smallest currency unit
+          amount: Math.round(quote.amount * 100),
           currency: quote.currency,
           receipt: referenceId,
           notes: {
@@ -90,7 +97,7 @@ export async function createServerOrder(params: {
         }
       }
     } catch {
-      // Fall back to sandbox order if Razorpay API is unreachable
+      // Fallback to sandbox order if Razorpay API is unreachable
     }
   }
 
@@ -113,20 +120,17 @@ export async function createServerOrder(params: {
 
   const admin = getSupabaseAdmin();
   if (admin) {
-    await admin.from("payment_orders").insert({
+    await admin.from("transactions").insert({
       id: order.id,
-      reference_id: order.referenceId,
       user_id: order.userId,
-      pack_id: order.packId,
-      credits: order.credits,
+      credits_added: order.credits,
       mode: order.mode,
       currency: order.currency,
       amount: order.amount,
+      razorpay_order_id: order.providerOrderId ?? order.referenceId,
+      razorpay_payment_id: null,
       status: order.status,
-      provider: order.provider,
-      provider_order_id: order.providerOrderId ?? null,
       created_at: order.createdAt,
-      updated_at: order.createdAt,
     });
   }
 
@@ -134,17 +138,18 @@ export async function createServerOrder(params: {
 }
 
 /**
- * Constant-time HMAC-SHA256 verification of X-Razorpay-Signature against raw body.
+ * Constant-time HMAC-SHA256 verification for Razorpay webhooks (rawBody)
+ * or Checkout signature (orderId|paymentId).
  */
 export function verifyRazorpaySignature(
-  rawBody: string,
+  payload: string,
   signatureHeader: string | null,
   secret: string
 ): boolean {
   if (!signatureHeader || !secret) return false;
   const expected = crypto
     .createHmac("sha256", secret)
-    .update(rawBody, "utf8")
+    .update(payload, "utf8")
     .digest("hex");
 
   const sigBuf = Buffer.from(signatureHeader.trim(), "utf8");
@@ -169,7 +174,7 @@ export async function fulfillOrderIdempotently(params: {
   const admin = getSupabaseAdmin();
   if (admin) {
     const { data: existingEvent } = await admin
-      .from("processed_webhook_events")
+      .from("webhook_events")
       .select("event_id")
       .eq("event_id", params.eventId)
       .maybeSingle();
@@ -179,85 +184,100 @@ export async function fulfillOrderIdempotently(params: {
       return { status: "duplicate" };
     }
 
-    const { data: orderRow } = await admin
-      .from("payment_orders")
+    const { data: txRow } = await admin
+      .from("transactions")
       .select("*")
-      .or(`id.eq.${params.orderId},provider_order_id.eq.${params.orderId}`)
+      .or(`id.eq.${params.orderId},razorpay_order_id.eq.${params.orderId}`)
       .maybeSingle();
 
-    if (!orderRow) {
+    if (!txRow) {
       return { status: "not_found" };
     }
 
-    // Record idempotency key first
     const { error: insertEventErr } = await admin
-      .from("processed_webhook_events")
+      .from("webhook_events")
       .insert({
         event_id: params.eventId,
-        provider: "razorpay",
-        order_id: String(orderRow.id),
-        processed_at: Date.now(),
+        created_at: Date.now(),
       });
 
     if (insertEventErr) {
       return { status: "duplicate" };
     }
 
-    if (orderRow.status === "paid") {
+    if (txRow.status === "paid") {
       return { status: "duplicate" };
     }
 
-    const credits = Number(orderRow.credits);
-    const mode = orderRow.mode as PricingMode;
-    const userId = String(orderRow.user_id);
+    const credits = Number(txRow.credits_added);
+    const mode = txRow.mode as PricingMode;
+    const userId = String(txRow.user_id);
     const badge = mode === "rich" ? "Full Price Flex" : "Budget Climber";
 
     await admin
-      .from("payment_orders")
+      .from("transactions")
       .update({
         status: "paid",
-        provider_payment_id: params.providerPaymentId ?? null,
-        updated_at: Date.now(),
+        razorpay_payment_id: params.providerPaymentId ?? null,
       })
-      .eq("id", orderRow.id);
+      .eq("id", txRow.id);
 
-    const { data: profileRow } = await admin
-      .from("profiles")
-      .select("*")
-      .eq("id", userId)
-      .maybeSingle();
+    // Atomic credit increment via RPC (falls back to direct update if RPC not yet created)
+    const { data: rpcProfile, error: rpcErr } = await admin.rpc(
+      "increment_user_credits",
+      {
+        p_user_id: userId,
+        p_credits: credits,
+        p_badge: badge,
+      }
+    );
 
-    if (profileRow) {
-      const nextCredits = Number(profileRow.credits ?? 0) + credits;
-      await admin
+    let username = "Player";
+    let countryCode = "US";
+
+    if (!rpcErr && rpcProfile) {
+      const row = rpcProfile as Record<string, unknown>;
+      username = String(row.username ?? "Player");
+      countryCode = String(row.country_code ?? row.country ?? "US");
+    } else {
+      const { data: profileRow } = await admin
         .from("profiles")
-        .update({
-          credits: nextCredits,
-          badge,
-          updated_at: Date.now(),
-        })
-        .eq("id", userId);
-
-      const { data: allProfiles } = await admin
-        .from("profiles")
-        .select("id, credits, updated_at")
-        .order("credits", { ascending: false });
-
-      const rank =
-        (allProfiles ?? []).findIndex((p) => String(p.id) === userId) + 1 || 1;
-      const tier = getTierForRank(rank);
-
-      await admin.from("activity_events").insert({
-        id: `act-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
-        username: String(profileRow.username),
-        country: String(profileRow.country ?? "US"),
-        credits_added: credits,
-        new_rank: rank,
-        tier_label: tier.shortLabel,
-        mode,
-        timestamp: Date.now(),
-      });
+        .select("*")
+        .eq("id", userId)
+        .maybeSingle();
+      if (profileRow) {
+        username = String(profileRow.username ?? "Player");
+        countryCode = String(profileRow.country_code ?? profileRow.country ?? "US");
+        await admin
+          .from("profiles")
+          .update({
+            credits: Number(profileRow.credits ?? 0) + credits,
+            badge,
+            updated_at: Date.now(),
+          })
+          .eq("id", userId);
+      }
     }
+
+    const { data: allProfiles } = await admin
+      .from("profiles")
+      .select("id, credits")
+      .order("credits", { ascending: false });
+
+    const rank =
+      (allProfiles ?? []).findIndex((p) => String(p.id) === userId) + 1 || 1;
+    const tier = getTierForRank(rank);
+
+    await admin.from("activity_events").insert({
+      id: `act-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+      username,
+      country_code: countryCode,
+      credits_added: credits,
+      new_rank: rank,
+      tier_label: tier.shortLabel,
+      mode,
+      timestamp: Date.now(),
+    });
 
     memoryProcessedEvents.add(params.eventId);
     return { status: "paid", credits, mode, userId };
@@ -302,8 +322,8 @@ export async function markOrderStatus(
   const admin = getSupabaseAdmin();
   if (admin) {
     await admin
-      .from("payment_orders")
-      .update({ status, updated_at: Date.now() })
-      .or(`id.eq.${orderId},provider_order_id.eq.${orderId}`);
+      .from("transactions")
+      .update({ status })
+      .or(`id.eq.${orderId},razorpay_order_id.eq.${orderId}`);
   }
 }
