@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Crown, Sparkles, UserPlus, X } from "lucide-react";
+import { AlertCircle, Crown, Sparkles, UserPlus, X } from "lucide-react";
 import { APP_CONFIG, COUNTRIES } from "@/lib/config";
+import { validateRoyalDecree, validateUsername } from "@/lib/validation";
 import type { CountryCode } from "@/lib/types";
 
 interface AuthModalProps {
@@ -23,6 +24,15 @@ interface AuthModalProps {
   onGuestLogin: (country: CountryCode) => Promise<void>;
 }
 
+interface FieldErrors {
+  username?: string;
+  email?: string;
+  password?: string;
+  royalDecree?: string;
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function AuthModal({
   isOpen,
   onClose,
@@ -37,14 +47,51 @@ export function AuthModal({
   const [password, setPassword] = useState("");
   const [country, setCountry] = useState<CountryCode>("US");
   const [royalDecree, setRoyalDecree] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   if (!isOpen) return null;
 
+  function validateForm(): boolean {
+    const errors: FieldErrors = {};
+
+    if (tab === "register") {
+      const nameRes = validateUsername(username);
+      if (!nameRes.ok) {
+        errors.username = nameRes.error;
+      }
+      if (royalDecree.trim().length > 0) {
+        const decreeRes = validateRoyalDecree(royalDecree);
+        if (!decreeRes.ok) {
+          errors.royalDecree = decreeRes.error;
+        }
+      }
+    }
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      errors.email = "Please enter your email address.";
+    } else if (!EMAIL_REGEX.test(trimmedEmail)) {
+      errors.email = "Please enter a valid email (e.g. you@example.com).";
+    }
+
+    if (!password) {
+      errors.password = "Please enter a password.";
+    } else if (password.length < 6) {
+      errors.password = "Password must be at least 6 characters.";
+    }
+
+    setFieldErrors(errors);
+    return Object.keys(errors).length === 0;
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    setFormError(null);
+
+    if (!validateForm()) return;
+
     setBusy(true);
     try {
       if (tab === "register") {
@@ -56,13 +103,13 @@ export function AuthModal({
           royalDecree,
         });
         if (!res.ok) {
-          setError(res.error);
+          setFormError(res.error);
           return;
         }
       } else {
         const res = await onLogin({ email, password });
         if (!res.ok) {
-          setError(res.error);
+          setFormError(res.error);
           return;
         }
       }
@@ -73,12 +120,13 @@ export function AuthModal({
   }
 
   async function handleGoogle() {
-    setError(null);
+    setFormError(null);
+    setFieldErrors({});
     setBusy(true);
     try {
       const res = await onGoogleLogin();
       if (!res.ok) {
-        setError(res.error);
+        setFormError(res.error);
       }
     } finally {
       setBusy(false);
@@ -86,6 +134,8 @@ export function AuthModal({
   }
 
   async function handleGuest() {
+    setFormError(null);
+    setFieldErrors({});
     setBusy(true);
     try {
       await onGuestLogin(country);
@@ -127,7 +177,7 @@ export function AuthModal({
             type="button"
             disabled={busy}
             onClick={handleGoogle}
-            className="flex items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-3 py-2.5 text-xs font-bold text-white transition hover:bg-white/15"
+            className="flex items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-3 py-2.5 text-xs font-bold text-white transition hover:bg-white/15 disabled:opacity-60"
           >
             <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -142,7 +192,7 @@ export function AuthModal({
             type="button"
             disabled={busy}
             onClick={handleGuest}
-            className="flex items-center justify-center gap-2 rounded-2xl border border-amber-400/40 bg-amber-400/15 px-3 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-400/25"
+            className="flex items-center justify-center gap-2 rounded-2xl border border-amber-400/40 bg-amber-400/15 px-3 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-400/25 disabled:opacity-60"
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-300" />
             Guest Quick-Login
@@ -154,7 +204,8 @@ export function AuthModal({
             type="button"
             onClick={() => {
               setTab("register");
-              setError(null);
+              setFormError(null);
+              setFieldErrors({});
             }}
             className={`flex-1 rounded-lg py-2 transition ${
               tab === "register"
@@ -168,7 +219,8 @@ export function AuthModal({
             type="button"
             onClick={() => {
               setTab("login");
-              setError(null);
+              setFormError(null);
+              setFieldErrors({});
             }}
             className={`flex-1 rounded-lg py-2 transition ${
               tab === "login"
@@ -180,7 +232,7 @@ export function AuthModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form noValidate onSubmit={handleSubmit} className="space-y-3">
           {tab === "register" && (
             <>
               <div>
@@ -189,12 +241,25 @@ export function AuthModal({
                 </label>
                 <input
                   type="text"
-                  required
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (fieldErrors.username) {
+                      setFieldErrors((p) => ({ ...p, username: undefined }));
+                    }
+                  }}
                   placeholder="e.g. RoyalViper"
-                  className="w-full rounded-xl border border-white/10 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-400"
+                  className={`w-full rounded-xl border bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none transition ${
+                    fieldErrors.username
+                      ? "border-rose-500 focus:border-rose-400"
+                      : "border-white/10 focus:border-amber-400"
+                  }`}
                 />
+                {fieldErrors.username && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-400">
+                    {fieldErrors.username}
+                  </p>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-300">
@@ -221,12 +286,25 @@ export function AuthModal({
             </label>
             <input
               type="email"
-              required
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (fieldErrors.email) {
+                  setFieldErrors((p) => ({ ...p, email: undefined }));
+                }
+              }}
               placeholder="you@example.com"
-              className="w-full rounded-xl border border-white/10 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-400"
+              className={`w-full rounded-xl border bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none transition ${
+                fieldErrors.email
+                  ? "border-rose-500 focus:border-rose-400"
+                  : "border-white/10 focus:border-amber-400"
+              }`}
             />
+            {fieldErrors.email && (
+              <p className="mt-1 text-[11px] font-medium text-rose-400">
+                {fieldErrors.email}
+              </p>
+            )}
           </div>
 
           <div>
@@ -235,35 +313,70 @@ export function AuthModal({
             </label>
             <input
               type="password"
-              required
-              minLength={6}
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-xl border border-white/10 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-400"
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (fieldErrors.password) {
+                  setFieldErrors((p) => ({ ...p, password: undefined }));
+                }
+              }}
+              placeholder="At least 6 characters"
+              className={`w-full rounded-xl border bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none transition ${
+                fieldErrors.password
+                  ? "border-rose-500 focus:border-rose-400"
+                  : "border-white/10 focus:border-amber-400"
+              }`}
             />
+            {fieldErrors.password && (
+              <p className="mt-1 text-[11px] font-medium text-rose-400">
+                {fieldErrors.password}
+              </p>
+            )}
           </div>
 
           {tab === "register" && (
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-300">
-                Royal Decree (Optional Quote)
-              </label>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-300">
+                  Royal Decree (Optional Quote)
+                </label>
+                <span className="text-[10px] text-slate-500">
+                  {royalDecree.length}/100
+                </span>
+              </div>
               <input
                 type="text"
                 maxLength={100}
                 value={royalDecree}
-                onChange={(e) => setRoyalDecree(e.target.value)}
+                onChange={(e) => {
+                  setRoyalDecree(e.target.value);
+                  if (fieldErrors.royalDecree) {
+                    setFieldErrors((p) => ({ ...p, royalDecree: undefined }));
+                  }
+                }}
                 placeholder="Your motto when you hit #1..."
-                className="w-full rounded-xl border border-white/10 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-400"
+                className={`w-full rounded-xl border bg-slate-900/90 px-3.5 py-2.5 text-sm text-white outline-none transition ${
+                  fieldErrors.royalDecree
+                    ? "border-rose-500 focus:border-rose-400"
+                    : "border-white/10 focus:border-amber-400"
+                }`}
               />
+              {fieldErrors.royalDecree && (
+                <p className="mt-1 text-[11px] font-medium text-rose-400">
+                  {fieldErrors.royalDecree}
+                </p>
+              )}
             </div>
           )}
 
-          {error && (
-            <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-              {error}
-            </p>
+          {formError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-950/60 px-3 py-2.5 text-xs text-rose-200"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <span>{formError}</span>
+            </div>
           )}
 
           <button
@@ -272,7 +385,11 @@ export function AuthModal({
             className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 px-4 py-3 text-sm font-extrabold text-slate-950 transition hover:brightness-110 disabled:opacity-60"
           >
             <UserPlus className="h-4 w-4" />
-            {tab === "register" ? "Create Account & Claim +3 Credits" : "Sign In"}
+            {busy
+              ? "Please wait..."
+              : tab === "register"
+              ? "Create Account & Claim +3 Credits"
+              : "Sign In"}
           </button>
         </form>
       </div>

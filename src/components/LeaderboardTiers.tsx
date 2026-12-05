@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { COUNTRIES } from "@/lib/config";
+import { validateRoyalDecree } from "@/lib/validation";
 import type { LeaderboardUser } from "@/lib/types";
 
 interface LeaderboardTiersProps {
@@ -99,7 +100,12 @@ export function LeaderboardTiers({
 
   async function saveDecree() {
     setDecreeError(null);
-    const res = await onUpdateDecree(decreeDraft);
+    const localCheck = validateRoyalDecree(decreeDraft);
+    if (!localCheck.ok) {
+      setDecreeError(localCheck.error);
+      return;
+    }
+    const res = await onUpdateDecree(localCheck.value);
     if (!res.ok) {
       setDecreeError(res.error);
       return;
@@ -160,10 +166,20 @@ export function LeaderboardTiers({
                           type="text"
                           maxLength={100}
                           value={decreeDraft}
-                          onChange={(e) => setDecreeDraft(e.target.value)}
+                          onChange={(e) => {
+                            setDecreeDraft(e.target.value);
+                            if (decreeError) setDecreeError(null);
+                          }}
                           placeholder="Enter your Royal Decree..."
-                          className="w-full max-w-md rounded-xl border border-amber-400/40 bg-slate-950/80 px-3 py-1.5 text-sm text-white outline-none focus:border-amber-300"
+                          className={`w-full max-w-md rounded-xl border bg-slate-950/80 px-3 py-1.5 text-sm text-white outline-none ${
+                            decreeError
+                              ? "border-rose-500 focus:border-rose-400"
+                              : "border-amber-400/40 focus:border-amber-300"
+                          }`}
                         />
+                        <span className="text-[10px] text-slate-400">
+                          {decreeDraft.length}/100
+                        </span>
                         <button
                           type="button"
                           onClick={saveDecree}
