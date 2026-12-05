@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { User as SupabaseAuthUser } from "@supabase/supabase-js";
-import { getTierForRank } from "./config";
+import { APP_CONFIG, getTierForRank } from "./config";
 import { logStructuredError, mapErrorToUserMessage } from "./errors";
 import { checkRateLimit } from "./rate-limit";
 import { AVATAR_GRADIENTS, SEED_ACTIVITIES, SEED_USERS } from "./seed";
@@ -30,6 +30,17 @@ function sortLeaderboard(list: LeaderboardUser[]): LeaderboardUser[] {
     if (b.credits !== a.credits) return b.credits - a.credits;
     return b.updatedAt - a.updatedAt;
   });
+}
+
+/**
+ * Progressively retires dummy (seed-*) users as real players join and add credits,
+ * keeping the board populated initially and overwritten by real users over time.
+ */
+function replaceSeedUsersWithReal(list: LeaderboardUser[]): LeaderboardUser[] {
+  const realUsers = list.filter((u) => !u.id.startsWith("seed-"));
+  const seedUsers = sortLeaderboard(list.filter((u) => u.id.startsWith("seed-")));
+  const seedsToKeep = Math.max(0, 20 - realUsers.length);
+  return [...realUsers, ...seedUsers.slice(0, seedsToKeep)];
 }
 
 function mapProfileRow(row: Record<string, unknown>): LeaderboardUser {
@@ -81,9 +92,10 @@ export function useCrownBoardStore() {
   );
 
   const persistUsers = useCallback((nextUsers: LeaderboardUser[]) => {
-    setRawUsers(nextUsers);
+    const compacted = replaceSeedUsersWithReal(nextUsers);
+    setRawUsers(compacted);
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(nextUsers));
+      window.localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(compacted));
     }
   }, []);
 
@@ -640,6 +652,62 @@ export function useCrownBoardStore() {
     [currentUser, rawUsers, persistUsers]
   );
 
+  const claimShareReward = useCallback(async (): Promise<
+    (TopUpResult & { creditsAdded: number }) | null
+  > => {
+    if (!currentUser) return null;
+    const reward = APP_CONFIG.shareRewardCredits;
+
+    try {
+      await fetch("/api/profile/share-reward", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: currentUser.id }),
+      });
+    } catch {
+      // Continue with local state update if offline
+    }
+
+    const prevSorted = sortLeaderboard(rawUsers);
+    const previousRank =
+      prevSorted.findIndex((u) => u.id === currentUser.id) + 1;
+
+    const updatedUser: LeaderboardUser = {
+      ...currentUser,
+      credits: currentUser.credits + reward,
+      updatedAt: Date.now(),
+    };
+
+    const nextUsers = replaceSeedUsersWithReal(
+      rawUsers.map((u) => (u.id === currentUser.id ? updatedUser : u))
+    );
+    const nextSorted = sortLeaderboard(nextUsers);
+    const newRank = nextSorted.findIndex((u) => u.id === currentUser.id) + 1;
+    const tier = getTierForRank(newRank);
+
+    const newEvent: ActivityEvent = {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      username: updatedUser.username,
+      country: updatedUser.country,
+      creditsAdded: reward,
+      newRank,
+      tierLabel: tier.shortLabel,
+      mode: "rich",
+      timestamp: Date.now(),
+    };
+
+    persistUsers(nextUsers);
+    persistActivities([newEvent, ...activities]);
+
+    return {
+      previousRank,
+      newRank,
+      tookCrown: newRank === 1 && previousRank !== 1,
+      tierLabel: tier.label,
+      creditsAdded: reward,
+    };
+  }, [currentUser, rawUsers, activities, persistUsers, persistActivities]);
+
   const resetDemo = useCallback(() => {
     persistUsers(SEED_USERS);
     persistActivities(SEED_ACTIVITIES);
@@ -658,6 +726,7 @@ export function useCrownBoardStore() {
     guestQuickLogin,
     logout,
     processCreditTopUp: applyVerifiedCreditGrant,
+    claimShareReward,
     updateRoyalDecree,
     resetDemo,
   };

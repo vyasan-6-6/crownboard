@@ -279,6 +279,19 @@ export async function fulfillOrderIdempotently(params: {
       timestamp: Date.now(),
     });
 
+    // Retire one dummy seed user so real players overwrite dummy data
+    const { data: lowestSeed } = await admin
+      .from("profiles")
+      .select("id")
+      .like("id", "seed-%")
+      .order("credits", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (lowestSeed?.id) {
+      await admin.from("profiles").delete().eq("id", String(lowestSeed.id));
+    }
+
     memoryProcessedEvents.add(params.eventId);
     return { status: "paid", credits, mode, userId };
   }

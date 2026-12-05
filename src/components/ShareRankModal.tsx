@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Crown, Share2, X } from "lucide-react";
+import { Check, Copy, Crown, Share2, Sparkles, X } from "lucide-react";
 import { APP_CONFIG, COUNTRIES, getTierForRank } from "@/lib/config";
 import type { LeaderboardUser } from "@/lib/types";
 
@@ -10,6 +10,7 @@ interface ShareRankModalProps {
   onClose: () => void;
   user: LeaderboardUser | null;
   rank: number | null;
+  onClaimShareReward: () => Promise<void>;
 }
 
 export function ShareRankModal({
@@ -17,8 +18,11 @@ export function ShareRankModal({
   onClose,
   user,
   rank,
+  onClaimShareReward,
 }: ShareRankModalProps) {
   const [copied, setCopied] = useState(false);
+  const [claiming, setClaiming] = useState(false);
+  const [sharesThisSession, setSharesThisSession] = useState(0);
 
   if (!isOpen || !user || !rank) return null;
 
@@ -29,13 +33,35 @@ export function ShareRankModal({
       ? `I just claimed #1 The Crown on ${APP_CONFIG.name} 👑 (${user.credits.toLocaleString()} credits) — "${user.royalDecree || "Bow before the board."}"`
       : `I'm ranked #${rank} (${tier.label}) on ${APP_CONFIG.name} ${flag} with ${user.credits.toLocaleString()} credits! Coming for #1 👑`;
 
-  async function handleCopy() {
+  async function handleShareAndClaim() {
+    if (claiming) return;
+    setClaiming(true);
     try {
-      await navigator.clipboard.writeText(flexText);
+      try {
+        if (navigator.share) {
+          await navigator.share({
+            title: `${APP_CONFIG.name} — Rank #${rank}`,
+            text: flexText,
+            url: window.location.origin,
+          });
+        } else {
+          await navigator.clipboard.writeText(flexText);
+        }
+      } catch {
+        // If native share is dismissed or clipboard fails, still copy fallback
+        try {
+          await navigator.clipboard.writeText(flexText);
+        } catch {
+          // ignore
+        }
+      }
+
+      await onClaimShareReward();
+      setSharesThisSession((n) => n + 1);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // ignore clipboard errors
+    } finally {
+      setClaiming(false);
     }
   }
 
@@ -51,11 +77,16 @@ export function ShareRankModal({
           <X className="h-5 w-5" />
         </button>
 
-        <div className="mb-4 flex items-center gap-2">
-          <Share2 className="h-5 w-5 text-amber-400" />
-          <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-white">
-            Share My Rank
-          </h2>
+        <div className="mb-4 flex items-center justify-between pr-8">
+          <div className="flex items-center gap-2">
+            <Share2 className="h-5 w-5 text-amber-400" />
+            <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-white">
+              Share My Rank
+            </h2>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+            <Sparkles className="h-3 w-3" />+{APP_CONFIG.shareRewardCredits} Credits / Share
+          </span>
         </div>
 
         {/* Preview Flex Card */}
@@ -99,21 +130,32 @@ export function ShareRankModal({
 
         <button
           type="button"
-          onClick={handleCopy}
-          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 px-4 py-3 text-sm font-extrabold text-slate-950 transition hover:brightness-110"
+          disabled={claiming}
+          onClick={handleShareAndClaim}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 px-4 py-3 text-sm font-extrabold text-slate-950 transition hover:brightness-110 disabled:opacity-60"
         >
           {copied ? (
             <>
               <Check className="h-4 w-4" />
-              Copied Flex Text!
+              Shared! +{APP_CONFIG.shareRewardCredits} Credits Added
             </>
           ) : (
             <>
               <Copy className="h-4 w-4" />
-              Copy Flex Text
+              {claiming
+                ? "Claiming +20 Credits..."
+                : `Share & Claim +${APP_CONFIG.shareRewardCredits} Credits`}
             </>
           )}
         </button>
+
+        {sharesThisSession > 0 && (
+          <p className="mt-2.5 text-center text-[11px] font-semibold text-emerald-300">
+            Shared {sharesThisSession} time{sharesThisSession === 1 ? "" : "s"} (+
+            {(sharesThisSession * APP_CONFIG.shareRewardCredits).toLocaleString()} bonus
+            credits earned!)
+          </p>
+        )}
       </div>
     </div>
   );

@@ -68,6 +68,7 @@ export default function HomePage() {
     guestQuickLogin,
     logout,
     processCreditTopUp,
+    claimShareReward,
     updateRoyalDecree,
     resetDemo,
   } = useCrownBoardStore();
@@ -155,6 +156,26 @@ export default function HomePage() {
 
   async function handleGuestLogin(country: CountryCode) {
     await guestQuickLogin(country);
+  }
+
+  async function handleShareReward() {
+    const result = await claimShareReward();
+    if (!result) return;
+
+    if (result.tookCrown) {
+      void fireCrownConfetti();
+      setTakeoverBanner(
+        `👑 NEW RULER! ${currentUser?.username ?? "You"} shared their rank and claimed #1 The Crown!`
+      );
+      setTimeout(() => setTakeoverBanner(null), 8000);
+    } else {
+      setToast({
+        id: `share-${Date.now()}`,
+        type: "success",
+        message: `+${result.creditsAdded} share bonus credits! You are now #${result.newRank} (${result.tierLabel}).`,
+      });
+      setTimeout(() => setToast(null), 4500);
+    }
   }
 
   return (
@@ -288,6 +309,7 @@ export default function HomePage() {
             onClose={() => setShareOpen(false)}
             user={currentUser}
             rank={currentRank}
+            onClaimShareReward={handleShareReward}
           />
         </Suspense>
       )}
