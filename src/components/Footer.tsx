@@ -20,7 +20,7 @@ export function Footer({
       <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 sm:flex-row sm:px-6">
         <div className="flex flex-col items-center gap-1 sm:items-start">
           <span className="font-semibold text-slate-300">
-            {APP_CONFIG.name} • Purely for entertainment (credits have zero cash value).
+            {APP_CONFIG.name} • Global Entertainment Leaderboard
           </span>
           <span className="text-[11px] text-slate-500">
             Storage mode: {usingSupabase ? "Supabase Live DB" : "Local Demo Mode (localStorage)"}

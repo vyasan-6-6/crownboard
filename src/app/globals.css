@@ -12,20 +12,30 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     overflow-x: hidden;
   }
+}
 
-  button:not(:disabled),
-  a[href],
-  select:not(:disabled),
-  [role="button"]:not([aria-disabled="true"]) {
-    cursor: pointer;
-    transition: transform 120ms ease, filter 120ms ease, background-color 150ms ease, border-color 150ms ease;
-  }
+button:not(:disabled),
+button:not(:disabled) *,
+a[href],
+a[href] *,
+select:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+[role="button"]:not([aria-disabled="true"]) *,
+label:has(select) {
+  cursor: pointer !important;
+}
 
-  button:not(:disabled):active,
-  a[href]:active,
-  [role="button"]:not([aria-disabled="true"]):active {
-    transform: scale(0.97);
-  }
+button:not(:disabled),
+a[href],
+select:not(:disabled),
+[role="button"]:not([aria-disabled="true"]) {
+  transition: transform 120ms ease, filter 120ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+button:not(:disabled):active,
+a[href]:active,
+[role="button"]:not([aria-disabled="true"]):active {
+  transform: scale(0.97);
 }
 
 @keyframes floatSlow {
