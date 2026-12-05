@@ -101,6 +101,25 @@ create trigger trg_prevent_client_credit_tampering
   for each row
   execute function public.prevent_client_credit_tampering();
 
--- Enable Supabase Realtime so Top 11 shifts live across all connected browsers
-alter publication supabase_realtime add table public.profiles;
-alter publication supabase_realtime add table public.activity_events;
+-- Enable Supabase Realtime so Top 11 shifts live across all connected browsers (idempotent)
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'profiles'
+  ) then
+    alter publication supabase_realtime add table public.profiles;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'activity_events'
+  ) then
+    alter publication supabase_realtime add table public.activity_events;
+  end if;
+end;
+$$;

@@ -128,6 +128,25 @@ begin
 end;
 $$;
 
--- Enable Supabase Realtime on profiles and activity_events
-alter publication supabase_realtime add table public.profiles;
-alter publication supabase_realtime add table public.activity_events;
+-- Enable Supabase Realtime on profiles and activity_events (idempotent)
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'profiles'
+  ) then
+    alter publication supabase_realtime add table public.profiles;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'activity_events'
+  ) then
+    alter publication supabase_realtime add table public.activity_events;
+  end if;
+end;
+$$;
